@@ -1,5 +1,5 @@
 // NaiwaUnlock.mm
-// 追踪页面切换，定位插件设置页所在的类。
+// 目标锁定为插件页面 QG3_d5bf8416
 
 extern "C" void __gxx_personality_v0(void) {}
 
@@ -7,49 +7,71 @@ extern "C" void __gxx_personality_v0(void) {}
 #import <objc/runtime.h>
 #import <string.h>
 
-static NSMutableArray<NSString *> *gTrace;
+static NSMutableString *gDump;
 static IMP gOrigVDA = NULL;
 static BOOL gReported = NO;
+static int gForced = 0;
+static int gSeen = 0;
 
-static void ShowReport(void);
+static BOOL NameHasKeyword(const char *s) {
+    if (!s) return NO;
+    return strstr(s, "auth") || strstr(s, "licen") || strstr(s, "unlock") ||
+           strstr(s, "lock") || strstr(s, "valid") || strstr(s, "active") ||
+           strstr(s, "vip") || strstr(s, "pro") || strstr(s, "status");
+}
 
-static void HookedVDA(id self, SEL _cmd, BOOL animated) {
-    if (!gTrace) gTrace = [NSMutableArray array];
-    NSString *cls = NSStringFromClass([self class]);
-    if (gTrace.count < 200) [gTrace addObject:cls];
+static void DumpClassChain(Class cls) {
+    if (!gDump) gDump = [NSMutableString string];
+    for (Class c = cls; c && c != [NSObject class]; c = class_getSuperclass(c)) {
+        const char *cn = class_getName(c);
+        if (!cn) break;
+        [gDump appendFormat:@"\n## %s\n", cn];
+        unsigned int n = 0;
+        Method *ms = class_copyMethodList(c, &n);
+        for (unsigned int i = 0; i < n && i < 70; i++) {
+            const char *sel = sel_getName(method_getName(ms[i]));
+            const char *types = method_getTypeEncoding(ms[i]);
+            [gDump appendFormat:@"  -%s %s\n", sel ? sel : "?", types ? types : "?"];
+        }
+        free(ms);
+        unsigned int v = 0;
+        Ivar *ivars = class_copyIvarList(c, &v);
+        for (unsigned int i = 0; i < v && i < 70; i++) {
+            const char *nm = ivar_getName(ivars[i]);
+            const char *tp = ivar_getTypeEncoding(ivars[i]);
+            if (nm && tp) [gDump appendFormat:@"  ivar %s : %s\n", nm, tp];
+        }
+        free(ivars);
+    }
+}
 
-    if (gOrigVDA) ((void (*)(id, SEL, BOOL))gOrigVDA)(self, _cmd, animated);
-
-    // 一旦出现插件自己的页面，2 秒后把追踪结果弹出来
-    if (!gReported &&
-        ([cls containsString:@"Naiwa"] || [cls containsString:@"Setting"] ||
-         [cls containsString:@"Config"] || [cls containsString:@"Panel"] ||
-         [cls containsString:@"License"] || [cls containsString:@"Auth"])) {
-        gReported = YES;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ ShowReport(); });
+static void ForceFields(id obj) {
+    char *base0 = (char *)(__bridge void *)obj;
+    for (Class c = object_getClass(obj); c && c != [NSObject class]; c = class_getSuperclass(c)) {
+        unsigned int n = 0;
+        Ivar *ivars = class_copyIvarList(c, &n);
+        for (unsigned int i = 0; i < n; i++) {
+            const char *name = ivar_getName(ivars[i]);
+            const char *type = ivar_getTypeEncoding(ivars[i]);
+            if (!name || !type || !NameHasKeyword(name)) continue;
+            char *p = base0 + ivar_getOffset(ivars[i]);
+            if (type[0] == 'B' || type[0] == 'c') { *(BOOL *)p = YES; gForced++; }
+            else if (type[0] == 'q' || type[0] == 'i' || type[0] == 'I' || type[0] == 'Q') { *(long long *)p = 1; gForced++; }
+        }
+        free(ivars);
     }
 }
 
 static NSString *BuildReport(void) {
     NSMutableString *s = [NSMutableString string];
-    [s appendString:@"=== viewDidAppear trace ===\n"];
-    if (!gTrace.count) {
-        [s appendString:@"(none)\n"];
-    } else {
-        NSInteger start = MAX(0, (NSInteger)gTrace.count - 60);
-        for (NSInteger i = start; i < (NSInteger)gTrace.count; i++) {
-            [s appendFormat:@"%ld  %@\n", (long)i, gTrace[i]];
-        }
-    }
+    [s appendFormat:@"=== plugin page ===\nseen: %d  forced: %d\n", gSeen, gForced];
+    [s appendString:gDump ?: @"(page not reached)\n"];
     [s appendString:@"\n=== end ===\n"];
     return s;
 }
 
 static void ShowReport(void) {
-    NSString *report = BuildReport();
-    [UIPasteboard generalPasteboard].string = report;
-
+    [UIPasteboard generalPasteboard].string = BuildReport();
     UIWindow *win = nil;
     for (UIWindow *w in [UIApplication sharedApplication].windows) {
         if (w.isKeyWindow) { win = w; break; }
@@ -57,13 +79,26 @@ static void ShowReport(void) {
     if (!win) win = [UIApplication sharedApplication].windows.firstObject;
     UIViewController *root = win.rootViewController;
     if (!root) return;
-
-    UIAlertController *a = [UIAlertController
-        alertControllerWithTitle:@"页面追踪"
-                         message:[NSString stringWithFormat:@"已记录 %lu 个页面\n完整列表已复制到剪贴板", (unsigned long)gTrace.count]
-                  preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"插件页面"
+        message:[NSString stringWithFormat:@"seen=%d forced=%d\n清单已复制到剪贴板", gSeen, gForced]
+        preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [root presentViewController:a animated:YES completion:nil];
+}
+
+static void HookedVDA(id self, SEL _cmd, BOOL animated) {
+    const char *cls = class_getName([self class]);
+    if (cls && strcmp(cls, "QG3_d5bf8416") == 0) {
+        gSeen++;
+        ForceFields(self);
+        if (!gReported) {
+            DumpClassChain([self class]);
+            gReported = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ ShowReport(); });
+        }
+    }
+    if (gOrigVDA) ((void (*)(id, SEL, BOOL))gOrigVDA)(self, _cmd, animated);
 }
 
 static void Install(void) {
@@ -77,9 +112,5 @@ static void Install(void) {
 __attribute__((constructor))
 static void Entry(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        @autoreleasepool {
-            Install();
-        }
-    });
+                   dispatch_get_main_queue(), ^{ @autoreleasepool { Install(); } });
 }
