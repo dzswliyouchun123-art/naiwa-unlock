@@ -1,12 +1,9 @@
 // NaiwaUnlock.mm
-// 解锁 NaiwaLiquid 的授权门控。
-//
-// 静态分析结论（NaiwaLiquid.dylib, 2.94 MB, arm64）：
-//   入口方法  -ensureUnlockedOrPrompt
-//   授权 UI   authLicenseRow / authUidRow / authCard
-//   状态回调  handleAuthStateDidChange
-//   混淆类    QG3_ 前缀，UI 类在 NaiwaLiquid.* 命名空间
-//   注：该 selector 不在静态 method_t 表里，只能运行时接管。
+// NaiwaLiquid 授权门控解锁层。
+
+// .mm 按 Objective-C++ 编译时，链接器会为 unwind 表要求 libc++abi 的异常
+// personality。本文件不抛 C++ 异常，这里提供一个空实现满足 ld64.lld。
+extern "C" void __gxx_personality_v0(void) {}
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -60,7 +57,6 @@ static void DumpAuthMethods(Class cls) {
             strstr(sel, "licen") || strstr(sel, "Licen") ||
             strstr(sel, "unlock") || strstr(sel, "Unlock") ||
             strstr(sel, "vip") || strstr(sel, "Vip") ||
-            strstr(sel, "pro") || strstr(sel, "Pro") ||
             strstr(sel, "buy") || strstr(sel, "Buy")) {
             NSLog(@"[NaiwaUnlock][dump] %s -%s %s", class_getName(cls), sel, method_getTypeEncoding(ms[i]));
         }
