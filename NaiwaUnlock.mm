@@ -1,6 +1,6 @@
 // NaiwaUnlock.mm
-// 接管 QG3_6c2255bc 的 refreshAllStatesAnimated:，
-// 先把面板实例上的状态字段强制成已授权，再让原实现刷 UI。
+// 接管 QG3_6c2255bc 的 refreshAllStatesAnimated:。
+// 面板一出现就强制状态字段，并在首次刷新后立刻报告。
 
 extern "C" void __gxx_personality_v0(void) {}
 
@@ -11,10 +11,13 @@ extern "C" void __gxx_personality_v0(void) {}
 static NSMutableSet *gPatched;
 static IMP gOrigBoolForKey = NULL;
 static IMP gOrigRefresh = NULL;
+static IMP gOrigViewDidAppear = NULL;
 static NSMutableString *gIvarDump;
 
 static int gRefreshCalls = 0;
+static int gAppearCalls = 0;
 static int gForced = 0;
+static BOOL gReported = NO;
 
 static BOOL ReturnYES(id self, SEL _cmd) { return YES; }
 static id ReturnNil(id self, SEL _cmd) { return nil; }
@@ -37,23 +40,24 @@ static void ForceAndDump(id self) {
     Class cls = object_getClass(self);
     unsigned int n = 0;
     Ivar *ivars = class_copyIvarList(cls, &n);
-    int lines = 0;
     char *base0 = (char *)(__bridge void *)self;
+
+    if (gIvarDump.length < 200) {
+        [gIvarDump appendFormat:@"-- %s --\n", class_getName(cls)];
+        for (unsigned int i = 0; i < n && i < 100; i++) {
+            const char *name = ivar_getName(ivars[i]);
+            const char *type = ivar_getTypeEncoding(ivars[i]);
+            if (name && type) [gIvarDump appendFormat:@"%s : %s\n", name, type];
+        }
+    }
 
     for (unsigned int i = 0; i < n; i++) {
         const char *name = ivar_getName(ivars[i]);
         const char *type = ivar_getTypeEncoding(ivars[i]);
-        ptrdiff_t off = ivar_getOffset(ivars[i]);
         if (!name || !type) continue;
-
-        if (lines < 80) {
-            [gIvarDump appendFormat:@"%s : %s\n", name, type];
-            lines++;
-        }
-
         if (!NameHasKeyword(name)) continue;
 
-        char *base = base0 + off;
+        char *base = base0 + ivar_getOffset(ivars[i]);
         if (type[0] == 'B' || type[0] == 'c') {
             *(BOOL *)base = YES;
             gForced++;
@@ -65,10 +69,59 @@ static void ForceAndDump(id self) {
     free(ivars);
 }
 
+static void ScheduleReport(void) {
+    if (gReported) return;
+    gReported = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        extern void ShowReport(void);
+        ShowReport();
+    });
+}
+
 static void HookedRefresh(id self, SEL _cmd, BOOL animated) {
     gRefreshCalls++;
     ForceAndDump(self);
     if (gOrigRefresh) ((void (*)(id, SEL, BOOL))gOrigRefresh)(self, _cmd, animated);
+    ScheduleReport();
+}
+
+static void HookedViewDidAppear(id self, SEL _cmd, BOOL animated) {
+    gAppearCalls++;
+    ForceAndDump(self);
+    if (gOrigViewDidAppear) ((void (*)(id, SEL, BOOL))gOrigViewDidAppear)(self, _cmd, animated);
+    ScheduleReport();
+}
+
+static NSString *BuildReport(void) {
+    NSMutableString *s = [NSMutableString string];
+    [s appendFormat:@"=== counters ===\nrefresh: %d  viewDidAppear: %d  forced: %d\n\n",
+                     gRefreshCalls, gAppearCalls, gForced];
+    [s appendString:@"=== ivars ===\n"];
+    [s appendString:gIvarDump ?: @"(not captured)\n"];
+    [s appendString:@"\n=== end ===\n"];
+    return s;
+}
+
+void ShowReport(void) {
+    NSString *report = BuildReport();
+    [UIPasteboard generalPasteboard].string = report;
+
+    UIWindow *win = nil;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.isKeyWindow) { win = w; break; }
+    }
+    if (!win) win = [UIApplication sharedApplication].windows.firstObject;
+    UIViewController *root = win.rootViewController;
+    if (!root) return;
+
+    UIAlertController *a = [UIAlertController
+        alertControllerWithTitle:@"NaiwaUnlock"
+                         message:[NSString stringWithFormat:@"refresh=%d appear=%d forced=%d\n(完整名单已复制到剪贴板)",
+                                  gRefreshCalls, gAppearCalls, gForced]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [root presentViewController:a animated:YES completion:nil];
 }
 
 static void PatchMethod(Class cls, const char *selName, IMP custom) {
@@ -98,41 +151,17 @@ static void Sweep(void) {
             method_setImplementation(rm, (IMP)HookedRefresh);
         }
 
+        Method am = class_getInstanceMethod(cls, sel_registerName("viewDidAppear:"));
+        if (am) {
+            gOrigViewDidAppear = method_getImplementation(am);
+            method_setImplementation(am, (IMP)HookedViewDidAppear);
+        }
+
         PatchMethod(cls, "ensureUnlockedOrPrompt", (IMP)ReturnYES);
         PatchMethod(cls, "lockHidden", (IMP)ReturnYES);
         PatchMethod(cls, "lockedFeatureCards", (IMP)ReturnNil);
     }
     free(classes);
-}
-
-static NSString *BuildReport(void) {
-    NSMutableString *s = [NSMutableString string];
-    [s appendFormat:@"=== counters ===\nrefresh: %d  forced fields: %d\n\n", gRefreshCalls, gForced];
-    [s appendString:@"=== panel ivars ===\n"];
-    [s appendString:gIvarDump ?: @"(refresh never ran)\n"];
-    [s appendString:@"\n=== end ===\n"];
-    return s;
-}
-
-static void PresentProbe(void) {
-    NSString *report = BuildReport();
-    [UIPasteboard generalPasteboard].string = report;
-    NSLog(@"[NaiwaUnlock][report]\n%@", report);
-
-    UIWindow *win = nil;
-    for (UIWindow *w in [UIApplication sharedApplication].windows) {
-        if (w.isKeyWindow) { win = w; break; }
-    }
-    if (!win) win = [UIApplication sharedApplication].windows.firstObject;
-    UIViewController *root = win.rootViewController;
-    if (!root) return;
-
-    UIAlertController *a = [UIAlertController
-        alertControllerWithTitle:@"NaiwaUnlock"
-                         message:[NSString stringWithFormat:@"refresh=%d forced=%d\n(ivar 名单已复制到剪贴板)", gRefreshCalls, gForced]
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [root presentViewController:a animated:YES completion:nil];
 }
 
 static BOOL HookedBoolForKey(NSUserDefaults *self, SEL _cmd, NSString *key) {
@@ -150,8 +179,12 @@ static void RealInstall(void) {
     }
 
     Sweep();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ PresentProbe(); });
+
+    // 兜底：30 秒内面板一直没出现，也弹一次，便于确认 hook 是否装上
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (!gReported) { gReported = YES; ShowReport(); }
+    });
 }
 
 __attribute__((constructor))
