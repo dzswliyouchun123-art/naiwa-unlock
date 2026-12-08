@@ -7,19 +7,35 @@ permissions:
   contents: write
 jobs:
   dylib:
-    runs-on: macos-14
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld xz-utils
+          mkdir -p "$HOME/theos/sdks"
+          curl -sL -o /tmp/sdk.tar.xz "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
+          tar -xJf /tmp/sdk.tar.xz -C "$HOME/theos/sdks/"
+          ls "$HOME/theos/sdks"
       - name: Build
-        run: bash build.sh
+        run: |
+          SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk"
+          clang -target arm64-apple-ios16.0 -isysroot "$SDK" -fuse-ld=lld \
+            -Wl,-platform_version,ios,16.0,16.5 \
+            -dynamiclib -fobjc-arc -O2 \
+            -install_name @executable_path/Frameworks/NaiwaUnlock.dylib \
+            -framework UIKit -framework Foundation \
+            -o NaiwaUnlock.dylib NaiwaUnlock.mm
+          ls -la NaiwaUnlock.dylib
       - name: Publish
         run: |
           mkdir -p dist
           cp NaiwaUnlock.dylib dist/NaiwaUnlock.dylib
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add dist/NaiwaUnlock.dylib
-          git commit -m "build: NaiwaUnlock.dylib" || echo "no change"
+          git commit -m "build: NaiwaUnlock.dylib" || true
           git push || true
       - uses: actions/upload-artifact@v4
         with:
