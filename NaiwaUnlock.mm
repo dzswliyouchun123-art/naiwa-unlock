@@ -116,8 +116,7 @@ static BOOL HookedBoolForKey(NSUserDefaults *self, SEL _cmd, NSString *key) {
     return ((BOOL (*)(id, SEL, id))gOrigBoolForKey)(self, _cmd, key);
 }
 
-__attribute__((constructor))
-static void Install(void) {
+static void RealInstall(void) {
     Method m = class_getInstanceMethod([NSUserDefaults class], @selector(boolForKey:));
     if (m) {
         gOrigBoolForKey = method_getImplementation(m);
@@ -142,4 +141,16 @@ static void Install(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ Sweep(); });
     }];
+}
+
+__attribute__((constructor))
+static void Install(void) {
+    // dyld 初始化阶段发 ObjC 消息、遍历类表是闪退高发点。
+    // 全部推迟到主线程 runloop 安定后再做。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            RealInstall();
+        }
+    });
 }
