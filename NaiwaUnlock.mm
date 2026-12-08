@@ -1,6 +1,5 @@
 // NaiwaUnlock.mm
 // 追踪页面切换，定位插件设置页所在的类。
-// 不再修改 NMMainViewController（QG3_6c2255bc）上的任何字段。
 
 extern "C" void __gxx_personality_v0(void) {}
 
@@ -12,12 +11,24 @@ static NSMutableArray<NSString *> *gTrace;
 static IMP gOrigVDA = NULL;
 static BOOL gReported = NO;
 
+static void ShowReport(void);
+
 static void HookedVDA(id self, SEL _cmd, BOOL animated) {
     if (!gTrace) gTrace = [NSMutableArray array];
-    if (gTrace.count < 120) {
-        [gTrace addObject:NSStringFromClass([self class])];
-    }
+    NSString *cls = NSStringFromClass([self class]);
+    if (gTrace.count < 200) [gTrace addObject:cls];
+
     if (gOrigVDA) ((void (*)(id, SEL, BOOL))gOrigVDA)(self, _cmd, animated);
+
+    // 一旦出现插件自己的页面，2 秒后把追踪结果弹出来
+    if (!gReported &&
+        ([cls containsString:@"Naiwa"] || [cls containsString:@"Setting"] ||
+         [cls containsString:@"Config"] || [cls containsString:@"Panel"] ||
+         [cls containsString:@"License"] || [cls containsString:@"Auth"])) {
+        gReported = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ ShowReport(); });
+    }
 }
 
 static NSString *BuildReport(void) {
@@ -26,7 +37,7 @@ static NSString *BuildReport(void) {
     if (!gTrace.count) {
         [s appendString:@"(none)\n"];
     } else {
-        NSInteger start = MAX(0, (NSInteger)gTrace.count - 40);
+        NSInteger start = MAX(0, (NSInteger)gTrace.count - 60);
         for (NSInteger i = start; i < (NSInteger)gTrace.count; i++) {
             [s appendFormat:@"%ld  %@\n", (long)i, gTrace[i]];
         }
