@@ -38,6 +38,7 @@ static void ForceAndDump(id self) {
     unsigned int n = 0;
     Ivar *ivars = class_copyIvarList(cls, &n);
     int lines = 0;
+    char *base0 = (char *)(__bridge void *)self;
 
     for (unsigned int i = 0; i < n; i++) {
         const char *name = ivar_getName(ivars[i]);
@@ -52,7 +53,7 @@ static void ForceAndDump(id self) {
 
         if (!NameHasKeyword(name)) continue;
 
-        char *base = (char *)self + off;
+        char *base = base0 + off;
         if (type[0] == 'B' || type[0] == 'c') {
             *(BOOL *)base = YES;
             gForced++;
@@ -95,7 +96,6 @@ static void Sweep(void) {
         if (rm) {
             gOrigRefresh = method_getImplementation(rm);
             method_setImplementation(rm, (IMP)HookedRefresh);
-            NSLog(@"[NaiwaUnlock] refresh hook installed");
         }
 
         PatchMethod(cls, "ensureUnlockedOrPrompt", (IMP)ReturnYES);
